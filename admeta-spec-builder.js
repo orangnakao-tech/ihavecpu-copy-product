@@ -1822,36 +1822,20 @@
     };
   }
 
-  function findDIYModeElement() {
-    const candidates = [...document.querySelectorAll("button, a, [role='button'], span, div, p")].filter((el) => {
-      if (!el || el.children.length > 3) return false;
-      const t = (el.innerText || el.textContent || "").trim();
-      return /โหมด\s*DIY/i.test(t);
+  function findDIYButton() {
+    const elements = [...document.querySelectorAll("button, a, [role='button'], span, div")].filter((el) => {
+      if (!el || el.id === "ihc-spec-to-sale-order-btn") return false;
+      const t = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+      return /โหมด\s*DIY/i.test(t) && t.length <= 25 && !t.includes("จัดสเปกคอมพิวเตอร์");
     });
-    if (candidates.length === 0) return null;
-    const topCandidate = candidates.find((c) => {
-      const rect = c.getBoundingClientRect();
-      return rect.top > 0 && rect.top < 350;
-    }) || candidates[0];
-    return topCandidate.closest("button, a, [role='button']") || topCandidate;
-  }
 
-  function findHeaderActionsBar() {
-    const diyBtn = findDIYModeElement();
-    if (diyBtn && diyBtn.parentElement) {
-      return { container: diyBtn.parentElement, refElement: diyBtn };
+    if (elements.length === 0) return null;
+
+    for (const el of elements) {
+      const btnEl = el.closest("button, a, [role='button']");
+      if (btnEl) return btnEl;
     }
-
-    const otherHeaderBtn = [...document.querySelectorAll("button, a, [role='button']")].find((el) => {
-      const t = (el.innerText || el.textContent || "").trim();
-      const rect = el.getBoundingClientRect();
-      return rect.top > 0 && rect.top < 350 && /ฟีเจอร์เสริม|เช็คสาขา|ประวัติ/i.test(t);
-    });
-    if (otherHeaderBtn && otherHeaderBtn.parentElement) {
-      return { container: otherHeaderBtn.parentElement, refElement: otherHeaderBtn };
-    }
-
-    return null;
+    return elements[0];
   }
 
   function ensureSpecBuilderToSaleOrderButton() {
@@ -1860,19 +1844,16 @@
       return;
     }
 
-    const headerBar = findHeaderActionsBar();
-    const fallbackTarget =
-      findPlatformButton(/คำนวณบิล/) ||
-      findPlatformButton(/พิมพ์\s*A6/) ||
-      findCalculateButton() ||
-      findResetButton();
-
-    if (!headerBar && (!fallbackTarget || !fallbackTarget.parentElement)) return;
+    const diyBtn = findDIYButton();
+    if (!diyBtn || !diyBtn.parentElement) {
+      // Do NOT insert anywhere else - wait specifically for the DIY button in header
+      return;
+    }
 
     let btn = document.getElementById("ihc-spec-to-sale-order-btn");
     if (btn) {
-      if (headerBar?.refElement && headerBar.refElement.previousElementSibling !== btn) {
-        headerBar.container.insertBefore(btn, headerBar.refElement);
+      if (diyBtn.previousElementSibling !== btn) {
+        diyBtn.insertAdjacentElement("beforebegin", btn);
       }
       return;
     }
@@ -1881,46 +1862,47 @@
     btn.id = "ihc-spec-to-sale-order-btn";
     btn.type = "button";
     btn.title = "ลงเครื่องลูกค้าหน้าร้าน (ส่งสเปกไปหน้าสร้างคำสั่งซื้อ)";
-    btn.innerHTML = `<span style="font-size:13px;line-height:1;display:inline-flex;align-items:center;">💻</span> <span>ลงเครื่องหน้าร้าน</span>`;
-    
-    if (headerBar?.refElement?.className) {
-      btn.className = headerBar.refElement.className;
+    btn.innerHTML = `<span style="font-size:12px;line-height:1;display:inline-flex;align-items:center;">💻</span> <span>ลงเครื่องหน้าร้าน</span>`;
+
+    if (diyBtn.className) {
+      btn.className = diyBtn.className;
     }
 
-    Object.assign(btn.style, {
-      borderRadius: "9999px",
-      padding: "3px 10px",
-      height: "28px",
-      minHeight: "26px",
-      maxHeight: "30px",
-      fontSize: "12px",
-      fontWeight: "700",
-      fontFamily: "inherit",
-      lineHeight: "1",
-      display: "inline-flex",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: "4px",
-      margin: "0 4px",
-      flexShrink: "0",
-      background: "linear-gradient(135deg, #d71920 0%, #b91c1c 100%)",
-      color: "#ffffff",
-      border: "none",
-      cursor: "pointer",
-      whiteSpace: "nowrap",
-      boxShadow: "0 1px 3px rgba(0, 0, 0, 0.18)",
-      transition: "all 0.15s ease",
-      verticalAlign: "middle"
-    });
+    btn.style.cssText = `
+      display: inline-flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      gap: 4px !important;
+      width: auto !important;
+      max-width: max-content !important;
+      height: 28px !important;
+      min-height: 26px !important;
+      max-height: 30px !important;
+      padding: 2px 10px !important;
+      margin: 0 4px !important;
+      border-radius: 9999px !important;
+      background: linear-gradient(135deg, #d71920 0%, #b91c1c 100%) !important;
+      color: #ffffff !important;
+      font-size: 12px !important;
+      font-weight: 700 !important;
+      font-family: inherit !important;
+      line-height: 1 !important;
+      border: none !important;
+      cursor: pointer !important;
+      white-space: nowrap !important;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18) !important;
+      flex-shrink: 0 !important;
+      vertical-align: middle !important;
+      transition: all 0.15s ease !important;
+      box-sizing: border-box !important;
+    `;
 
     btn.addEventListener("mouseenter", () => {
-      btn.style.filter = "brightness(1.12)";
-      btn.style.boxShadow = "0 2px 6px rgba(0, 0, 0, 0.25)";
+      btn.style.filter = "brightness(1.15)";
       btn.style.transform = "translateY(-1px)";
     });
     btn.addEventListener("mouseleave", () => {
       btn.style.filter = "none";
-      btn.style.boxShadow = "0 1px 3px rgba(0, 0, 0, 0.18)";
       btn.style.transform = "none";
     });
 
@@ -1958,11 +1940,7 @@
       }
     });
 
-    if (headerBar) {
-      headerBar.container.insertBefore(btn, headerBar.refElement);
-    } else if (fallbackTarget?.parentElement) {
-      fallbackTarget.parentElement.appendChild(btn);
-    }
+    diyBtn.insertAdjacentElement("beforebegin", btn);
   }
 
   function ensureSpecBuilderToPlatformButton() {
