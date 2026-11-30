@@ -1823,12 +1823,31 @@
   }
 
   function findDIYModeElement() {
-    const candidates = [...document.querySelectorAll("button, a, label, span, div, p")].filter((el) => {
-      if (!el || el.children.length > 2) return false;
+    const candidates = [...document.querySelectorAll("button, a, [role='button'], span, div, p")].filter((el) => {
+      if (!el || el.children.length > 3) return false;
       const t = (el.innerText || el.textContent || "").trim();
       return /โหมด\s*DIY/i.test(t);
     });
-    return candidates[0] || null;
+    if (candidates.length === 0) return null;
+    const el = candidates[0];
+    return el.closest("button, a, [role='button']") || el;
+  }
+
+  function findHeaderActionsBar() {
+    const diyBtn = findDIYModeElement();
+    if (diyBtn && diyBtn.parentElement) {
+      return { container: diyBtn.parentElement, refElement: diyBtn };
+    }
+
+    const otherHeaderBtn = [...document.querySelectorAll("button, a, [role='button']")].find((el) => {
+      const t = (el.innerText || el.textContent || "").trim();
+      return /ฟีเจอร์เสริม|เช็คสาขา|ประวัติ/i.test(t);
+    });
+    if (otherHeaderBtn && otherHeaderBtn.parentElement) {
+      return { container: otherHeaderBtn.parentElement, refElement: otherHeaderBtn };
+    }
+
+    return null;
   }
 
   function ensureSpecBuilderToSaleOrderButton() {
@@ -1837,46 +1856,60 @@
       return;
     }
 
-    if (document.getElementById("ihc-spec-to-sale-order-btn")) return;
-
-    const diyEl = findDIYModeElement();
+    const headerBar = findHeaderActionsBar();
     const fallbackTarget =
       findPlatformButton(/คำนวณบิล/) ||
       findPlatformButton(/พิมพ์\s*A6/) ||
       findCalculateButton() ||
       findResetButton();
 
-    if (!diyEl && (!fallbackTarget || !fallbackTarget.parentElement)) return;
+    if (!headerBar && (!fallbackTarget || !fallbackTarget.parentElement)) return;
 
-    const btn = document.createElement("button");
+    let btn = document.getElementById("ihc-spec-to-sale-order-btn");
+    if (btn) {
+      if (headerBar?.refElement && headerBar.refElement.previousElementSibling !== btn) {
+        headerBar.container.insertBefore(btn, headerBar.refElement);
+      }
+      return;
+    }
+
+    btn = document.createElement("button");
     btn.id = "ihc-spec-to-sale-order-btn";
     btn.type = "button";
-    btn.innerHTML = `<span style="font-size:15px;">💻</span> <span>ลงเครื่องลูกค้าหน้าร้าน</span>`;
+    btn.innerHTML = `<span style="font-size:14px;display:inline-flex;align-items:center;">💻</span> <span>ลงเครื่องลูกค้าหน้าร้าน</span>`;
+    
+    if (headerBar?.refElement?.className) {
+      btn.className = headerBar.refElement.className;
+    }
+
     Object.assign(btn.style, {
-      marginRight: "8px",
-      marginLeft: "8px",
-      padding: "8px 16px",
-      borderRadius: "8px",
-      border: "none",
-      background: "linear-gradient(135deg, #0284c7 0%, #0369a1 100%)",
-      color: "#ffffff",
-      font: "700 14px Arial,Tahoma,sans-serif",
-      cursor: "pointer",
+      borderRadius: "9999px",
+      padding: "6px 14px",
+      fontSize: "13px",
+      fontWeight: "700",
+      fontFamily: "inherit",
+      lineHeight: "1.2",
       display: "inline-flex",
       alignItems: "center",
+      justifyContent: "center",
       gap: "6px",
-      boxShadow: "0 2px 8px rgba(2, 132, 199, 0.35)",
+      background: "linear-gradient(135deg, #d71920 0%, #b91c1c 100%)",
+      color: "#ffffff",
+      border: "none",
+      cursor: "pointer",
+      whiteSpace: "nowrap",
+      boxShadow: "0 1px 3px rgba(0, 0, 0, 0.18)",
       transition: "all 0.15s ease",
       verticalAlign: "middle"
     });
 
     btn.addEventListener("mouseenter", () => {
-      btn.style.filter = "brightness(1.1)";
-      btn.style.transform = "translateY(-1px)";
+      btn.style.filter = "brightness(1.12)";
+      btn.style.boxShadow = "0 2px 6px rgba(0, 0, 0, 0.25)";
     });
     btn.addEventListener("mouseleave", () => {
       btn.style.filter = "none";
-      btn.style.transform = "none";
+      btn.style.boxShadow = "0 1px 3px rgba(0, 0, 0, 0.18)";
     });
 
     btn.addEventListener("click", async (event) => {
@@ -1891,7 +1924,7 @@
 
       btn.disabled = true;
       const oldHtml = btn.innerHTML;
-      btn.innerHTML = `<span>⏳</span> <span>กำลังส่งไปหน้าขายหน้าร้าน...</span>`;
+      btn.innerHTML = `<span>⏳</span> <span>กำลังส่งข้อมูล...</span>`;
 
       try {
         const response = await chrome.runtime.sendMessage({
@@ -1913,9 +1946,9 @@
       }
     });
 
-    if (diyEl && diyEl.parentElement) {
-      diyEl.parentElement.insertBefore(btn, diyEl);
-    } else if (fallbackTarget && fallbackTarget.parentElement) {
+    if (headerBar) {
+      headerBar.container.insertBefore(btn, headerBar.refElement);
+    } else if (fallbackTarget?.parentElement) {
       fallbackTarget.parentElement.appendChild(btn);
     }
   }
