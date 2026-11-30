@@ -234,10 +234,17 @@
   }
 
   // Requirement 3.1: Procom set & Upgrade handling
+  // ลำดับขั้นตอน: 1. ใส่ชื่อข้อมูลลูกค้าก่อน -> 2. สเป็คเครื่อง -> 3. เช็คเรื่องอัพเกรด -> 4. เช็คเรื่องราคา
   async function handleProcomOrder(data) {
     const { baseSpecTitle, upgradedItems = [], accessories = [], shirtSize, totalPrice, deposit, note, selfPickupDiscount } = data;
 
-    // 1. Ensure radio button "โปรคอมเซต" is selected
+    // ขั้นตอนที่ 1: ใส่ชื่อข้อมูลลูกค้าก่อน (ชื่อผู้ติดต่อ, ชื่อ-สกุล, ที่อยู่, รหัสไปรษณีย์)
+    console.log("[iHAVECPU] ขั้นตอนที่ 1: ใส่ชื่อข้อมูลลูกค้า...");
+    await fillContactAndAddress();
+    await sleep(500);
+
+    // ขั้นตอนที่ 2: สเป็คเครื่อง (พิมพ์แค่รหัสสเป็ค เช่น DEC26-D4-003 แล้วเลือกจากตัวเลือก)
+    console.log("[iHAVECPU] ขั้นตอนที่ 2: เลือกสเป็คเครื่อง...");
     const procomRadio = document.querySelector('input[value="procom"]');
     if (procomRadio && !procomRadio.checked) {
       const label = procomRadio.closest("label") || procomRadio;
@@ -245,33 +252,35 @@
       await sleep(400);
     }
 
-    // 2. Select Proset
     const prosetInput = document.getElementById("proset");
     if (!prosetInput) {
       throw new Error("หาไม่พบช่องค้นหาโปรคอมเซต (id='proset')");
     }
 
-    // Extract search query from baseSpecTitle (e.g. "DEC26-D4-003")
-    const codeMatch = (baseSpecTitle || "").match(/^[A-Z0-9]+-[A-Z0-9-]+/i);
-    const searchQuery = codeMatch ? codeMatch[0] : (baseSpecTitle || "").slice(0, 40);
+    // ดึงเฉพาะรหัสสเป็ค เช่น "DEC26-D4-003"
+    const codeMatch = (baseSpecTitle || "").match(/\b([A-Z]{3}\d{2}-[A-Z0-9]+-\d+)\b/i) ||
+      (baseSpecTitle || "").match(/\b([A-Z0-9]+-[A-Z0-9]+-[A-Z0-9]+)\b/i) ||
+      (baseSpecTitle || "").match(/\b([A-Z0-9]+-[A-Z0-9]+)\b/i);
+    const specCode = codeMatch ? codeMatch[1].trim() : (baseSpecTitle || "").split(/\s+/)[0].trim();
 
-    console.log("[iHAVECPU] Searching proset:", searchQuery);
-    await typeInMUIAutocomplete(prosetInput, searchQuery);
+    console.log("[iHAVECPU] Searching proset with ONLY code:", specCode);
+    await typeInMUIAutocomplete(prosetInput, specCode);
     const prosetOptions = await waitForAutocompleteOptions(5000);
     if (prosetOptions.length === 0) {
-      showStatus(`ไม่พบรายการโปรคอมเซต "${searchQuery}" ในระบบ กรุณาตรวจสอบรหัสเซ็ต`, true, 6000);
+      showStatus(`ไม่พบรายการโปรคอมเซต "${specCode}" ในระบบ กรุณาตรวจสอบรหัสเซ็ต`, true, 6000);
     } else {
-      // Find matching option
       const matchingOpt = prosetOptions.find((opt) => {
         const text = (opt.innerText || opt.textContent || "").toLowerCase();
-        return text.includes(searchQuery.toLowerCase());
+        return text.includes(specCode.toLowerCase());
       }) || prosetOptions[0];
 
       matchingOpt.click();
-      await sleep(1000);
+      // รอให้ฟอร์มโหลดชิ้นส่วนของเซ็ตให้เสร็จสมบูรณ์
+      await sleep(1500);
     }
 
-    // 3. Upgrades / Replacements (Requirement 3.1)
+    // ขั้นตอนที่ 3: เช็คเรื่องอัพเกรด (ชิ้นส่วนอัปเกรด/ทดแทน, สินค้าเพิ่มเติม, ของแถมจอ IHC-102, ไซส์เสื้อ)
+    console.log("[iHAVECPU] ขั้นตอนที่ 3: เช็คเรื่องอัพเกรดและสินค้าเพิ่มเติม...");
     for (const item of upgradedItems) {
       const rawTitle = item.rawTitle || item.title?.replace(/^\+?(?:อั[พฟ]เกรด|ทดแทน)\s*/i, "") || "";
       if (!rawTitle) continue;
@@ -280,13 +289,11 @@
       console.log(`[iHAVECPU] Handling upgrade for ${category}: ${rawTitle}`);
 
       // Find the row containing this category
-      // Look for the "อัพเกรด" button for this category
       let upgradeBtn = null;
       const allButtons = [...document.querySelectorAll("button")];
       for (const btn of allButtons) {
         const text = (btn.innerText || btn.textContent || "").trim();
         if (text === "อัพเกรด" || text.includes("อัพเกรด")) {
-          // Check if parent or row has this category name
           const row = btn.closest(".MuiGrid-root, tr, div");
           const rowText = (row?.innerText || "");
           if (rowText.toLowerCase().includes(category.toLowerCase())) {
@@ -301,7 +308,6 @@
         await sleep(400);
       }
 
-      // Look for the upgrade input for this category (id=category e.g. id="CPU" or placeholder="อัพเกรด ...")
       let upgradeInput = document.getElementById(category);
       if (!upgradeInput) {
         upgradeInput = [...document.querySelectorAll('input')].find((inp) => {
@@ -315,8 +321,6 @@
         continue;
       }
 
-      // Search & match loop:
-      // "ถ้าไม่เจอรายการให้ลบตัวท้ายออกทีละตัวจนกว่าจะเจอตัวที่ชื่อเหมือนสุดและถ้ามีหลายรายการให้เตือนว่า มีสินค้าหลายรายการโปรดเลือกรายการที่เหมาะสม ระบบจะไม่ลบชื่อสินค้าตรงช่องอัพเกรดออกแล้วทำขั้นตอนต่อไป"
       let currentQuery = rawTitle;
       let matched = false;
 
@@ -330,7 +334,6 @@
           await sleep(300);
           break;
         } else if (opts.length > 1) {
-          // Check if one matches closely
           const exact = opts.find((o) => (o.innerText || "").trim().toLowerCase() === currentQuery.toLowerCase());
           if (exact) {
             exact.click();
@@ -338,30 +341,26 @@
             await sleep(300);
             break;
           }
-          // Multiple items matched: warn user and do NOT delete text
           showStatus(`มีสินค้าหลายรายการโปรดเลือกรายการที่เหมาะสม (หมวด ${category})`, false, 6000);
           matched = true;
           break;
         }
 
-        // 0 matches: trim one char from the end
         currentQuery = currentQuery.slice(0, -1).trim();
         await sleep(100);
       }
 
       if (!matched) {
-        // If still no match found, type back the original rawTitle and proceed
         await typeInMUIAutocomplete(upgradeInput, rawTitle);
       }
     }
 
-    // 4. Standalone Accessories / Added products (Requirement 3.2)
+    // สินค้าเพิ่มเติม / อุปกรณ์เสริม
     for (const acc of accessories) {
       await addProductFieldRow(acc.title || acc.rawTitle, acc.qty || 1, acc.price || 0);
     }
 
-    // 5. Check Monitor rule for Free Gift IHC-102 (Requirement 3.2)
-    // "ให้ตรวจสอบกรณีที่เป็นเซ็ตโปรที่เป็น DEC26-D4-003 ... และมีจอร่วมด้วยไม่ว่าจะเป็นจอตัวใดก็ตาม ให้เพิ่มสินค้าแถม IHC-102 ให้ด้วย ต้องไม่ใช่เซ็ตโปรที่เป็นเซ็ตเครื่องพร้อมจอนะเพราะหน้าเว็บจะเลือกให้อยู่แล้ว"
+    // ตรวจสอบจอแถม IHC-102
     const hasBuiltInMonitor = isMonitorIncludedInBaseSpec(baseSpecTitle);
     const hasAddedMonitor = [...upgradedItems, ...accessories].some((it) => {
       const t = it.title || it.rawTitle || "";
@@ -373,18 +372,15 @@
       await addProductFieldRow("IHC-102", 1, 0);
     }
 
-    // 6. Check Shirt size (Requirement 3.3)
-    // "ตรวจสอบ ขนาดไซเสื้อ ที่หน้า spec-builder-v2 บันทึกเป็นขนาดเท่าไหร่ให้สินค้าเพิ่มเติม แล้วใส่แค่ เสื้อ ตามด้วยขนาด เช่น เสื้อ L"
+    // ตรวจสอบไซส์เสื้อ
     if (shirtSize) {
       const shirtTitle = `เสื้อ ${shirtSize.trim()}`;
       console.log(`[iHAVECPU] Adding shirt size: ${shirtTitle}`);
       await addProductFieldRow(shirtTitle, 1, 0);
     }
 
-    // 7. Contact & Address
-    await fillContactAndAddress();
-
-    // 8. Pricing & Note
+    // ขั้นตอนที่ 4: เช็คเรื่องราคา (ราคารวมทั้งหมด, ส่วนลดรับเองในหมายเหตุ, มัดจำ, เก็บปลายทาง)
+    console.log("[iHAVECPU] ขั้นตอนที่ 4: เช็คเรื่องราคา...");
     await fillPricing({ totalPrice, deposit, note, selfPickupDiscount });
 
     showStatus("✅ กรอกข้อมูลลงเครื่องลูกค้าหน้าร้านเรียบร้อยแล้ว — ไม่ได้กดบันทึก กรุณาตรวจสอบความถูกต้องด้วยตนเอง", false, 8000);
@@ -434,10 +430,17 @@
   }
 
   // Requirement 6: DIY / Manual mode
+  // ลำดับขั้นตอน: 1. ใส่ชื่อข้อมูลลูกค้าก่อน -> 2. สเป็คเครื่อง DIY -> 3. ไซส์เสื้อ -> 4. เช็คเรื่องราคา
   async function handleDIYOrder(data) {
     const { parts = [], totalPrice, deposit, note, shirtSize, selfPickupDiscount } = data;
 
-    // 1. Select radio "จัดสเปกเอง"
+    // ขั้นตอนที่ 1: ใส่ชื่อข้อมูลลูกค้าก่อน
+    console.log("[iHAVECPU] DIY ขั้นตอนที่ 1: ใส่ชื่อข้อมูลลูกค้า...");
+    await fillContactAndAddress();
+    await sleep(500);
+
+    // ขั้นตอนที่ 2: สเป็คเครื่อง DIY (จัดสเปกเอง)
+    console.log("[iHAVECPU] DIY ขั้นตอนที่ 2: จัดสเปกเอง...");
     const manualRadio = document.querySelector('input[value="manual"]');
     if (manualRadio && !manualRadio.checked) {
       const label = manualRadio.closest("label") || manualRadio;
@@ -450,7 +453,6 @@
       const cat = detectComponentCategory(part.title || part.category || "");
       console.log(`[iHAVECPU] Manual DIY Part: [${cat}] ${part.title} (${part.price})`);
 
-      // In manual mode, each category has an autocomplete input (id=cat or placeholder)
       let catInput = document.getElementById(cat);
       if (!catInput) {
         catInput = [...document.querySelectorAll("input")].find((inp) => {
@@ -476,15 +478,13 @@
       }
     }
 
-    // 3. Shirt size if any
+    // ขั้นตอนที่ 3: ไซส์เสื้อถ้ามี
     if (shirtSize) {
       await addProductFieldRow(`เสื้อ ${shirtSize.trim()}`, 1, 0);
     }
 
-    // 4. Contact & Address
-    await fillContactAndAddress();
-
-    // 5. Pricing & Note
+    // ขั้นตอนที่ 4: เช็คเรื่องราคา
+    console.log("[iHAVECPU] DIY ขั้นตอนที่ 4: เช็คเรื่องราคา...");
     await fillPricing({ totalPrice, deposit, note, selfPickupDiscount });
 
     showStatus("✅ กรอกข้อมูลจัดสเปกเอง (DIY) ลงเครื่องลูกค้าหน้าร้านเรียบร้อยแล้ว — ไม่ได้กดบันทึก กรุณาตรวจสอบความถูกต้องด้วยตนเอง", false, 8000);
