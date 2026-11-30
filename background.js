@@ -19,6 +19,18 @@ function isAdmetaPlatformCalcUrl(url) {
   return /^https:\/\/admeta\.me\/(?:admin\/)?(?:platform\/calculator|calculator|platform-calculator)(?:\/|\?|$|#)/i.test(url || "");
 }
 
+function isIhavecpuProductPageUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl) return false;
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== "https:" || !/^(?:www\.)?ihavecpu\.com$/i.test(url.hostname)) return false;
+    if (!/^\/product\/[^/?#]+/i.test(url.pathname)) return false;
+    return !/^\/product\/(?:search|category|categories|brand|brands|tag|tags|list|all|promotion|promotions|compare)(?:\/|$)/i.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 let lastZaapiTabId = null;
 let zaapiInteractionSequence = 0;
 let latestZaapiInteraction = 0;
@@ -523,7 +535,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message?.type === "OPEN_PROMO_SET_FOR_UPGRADE") {
-    if (!/^https:\/\/(www\.)?ihavecpu\.com\/product\/[^/]+/i.test(sender.url || "")) {
+    const senderPageUrl = sender.tab?.url || sender.url || "";
+    if (!isIhavecpuProductPageUrl(senderPageUrl)) {
       sendResponse({ error: "คำขอเปิดเซ็ตโปรมาจากหน้าที่ไม่ได้รับอนุญาต" });
       return;
     }
@@ -576,6 +589,36 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ error: error.message || "ส่งข้อมูลไปยังหน้าคำนวณราคาแพลตฟอร์มไม่สำเร็จ" });
         if (sender.tab?.id) {
           showTabStatus(sender.tab.id, error.message || "ส่งข้อมูลไปยังหน้าคำนวณราคาแพลตฟอร์มไม่สำเร็จ", true);
+        }
+      });
+    return true;
+  }
+
+  if (message?.type === "OPEN_SALE_ORDER_WITH_SPEC_DATA") {
+    recordUsageAction("ลงเครื่องลูกค้าหน้าร้านจากสเปก");
+    openSaleOrderWithSpecData(message.data || {})
+      .then((result) => {
+        sendResponse(result);
+      })
+      .catch((error) => {
+        sendResponse({ error: error.message || "ส่งข้อมูลไปยังหน้าขายหน้าร้านไม่สำเร็จ" });
+        if (sender.tab?.id) {
+          showTabStatus(sender.tab.id, error.message || "ส่งข้อมูลไปยังหน้าขายหน้าร้านไม่สำเร็จ", true);
+        }
+      });
+    return true;
+  }
+
+  if (message?.type === "OPEN_SALE_ORDER_WITH_DIY_DATA") {
+    recordUsageAction("ลงเครื่องลูกค้าหน้าร้านจาก DIY");
+    openSaleOrderWithDIYData(message.data || {})
+      .then((result) => {
+        sendResponse(result);
+      })
+      .catch((error) => {
+        sendResponse({ error: error.message || "ส่งข้อมูล DIY ไปยังหน้าขายหน้าร้านไม่สำเร็จ" });
+        if (sender.tab?.id) {
+          showTabStatus(sender.tab.id, error.message || "ส่งข้อมูล DIY ไปยังหน้าขายหน้าร้านไม่สำเร็จ", true);
         }
       });
     return true;
@@ -1481,6 +1524,89 @@ async function openPlatformCalculatorWithSpecData({ baseSpecTitle, basePrice, up
   const upgradeCount = upgradedItems?.length || 0;
   await showTabStatus(readyCalcTab.id, `นำเข้าสเป็คหลักและรายการอัปเกรด ${upgradeCount} รายการเรียบร้อยแล้ว`);
   return { ok: true, tabId: readyCalcTab.id };
+}
+
+async function sendSaleOrderMessage(tabId, message) {
+  let lastError;
+  let injectedOnce = false;
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const tab = await chrome.tabs.get(tabId);
+    const rawUrl = tab.pendingUrl || tab.url || "";
+    if (rawUrl) {
+      if (rawUrl.includes("/login") || rawUrl.includes("/unauthorized")) {
+        throw new Error("ยังไม่ได้เข้าสู่ระบบขายหน้าร้าน กรุณาเข้าสู่ระบบก่อน แล้วกดปุ่มลงเครื่องลูกค้าหน้าร้านอีกครั้ง");
+      }
+    }
+    if (tab.status === "complete") {
+      try {
+        const response = await chrome.tabs.sendMessage(tabId, message);
+        return response;
+      } catch (error) {
+        lastError = error;
+        if (!injectedOnce && chrome.scripting?.executeScript) {
+          injectedOnce = true;
+          try {
+            await chrome.scripting.executeScript({
+              target: { tabId },
+              files: ["notification-banner.js", "sale-order-autofill.js"]
+            });
+          } catch {}
+        }
+      }
+    }
+    await delay(500);
+  }
+  throw new Error(`หน้าระบบขายหน้าร้านยังไม่พร้อมรับคำสั่ง (${lastError?.message || "หน้าเว็บยังโหลดไม่เสร็จ"})`);
+}
+
+async function openSaleOrderWithSpecData(specData) {
+  const saleOrderUrl = "http://203.154.70.194:3000/sale-order/create";
+  const allTabs = await chrome.tabs.query({});
+  let targetTab = allTabs.find((t) => t.url && t.url.includes("203.154.70.194:3000/sale-order/create"));
+
+  if (!targetTab?.id) {
+    targetTab = await chrome.tabs.create({
+      url: saleOrderUrl,
+      active: true
+    });
+  } else {
+    await chrome.tabs.update(targetTab.id, { active: true });
+    if (targetTab.windowId) {
+      await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
+    }
+  }
+
+  const result = await sendSaleOrderMessage(targetTab.id, {
+    type: "POPULATE_SALE_ORDER_FROM_SPEC",
+    data: specData
+  });
+
+  return result;
+}
+
+async function openSaleOrderWithDIYData(diyData) {
+  const saleOrderUrl = "http://203.154.70.194:3000/sale-order/create";
+  const allTabs = await chrome.tabs.query({});
+  let targetTab = allTabs.find((t) => t.url && t.url.includes("203.154.70.194:3000/sale-order/create"));
+
+  if (!targetTab?.id) {
+    targetTab = await chrome.tabs.create({
+      url: saleOrderUrl,
+      active: true
+    });
+  } else {
+    await chrome.tabs.update(targetTab.id, { active: true });
+    if (targetTab.windowId) {
+      await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
+    }
+  }
+
+  const result = await sendSaleOrderMessage(targetTab.id, {
+    type: "POPULATE_SALE_ORDER_FROM_DIY",
+    data: diyData
+  });
+
+  return result;
 }
 
 async function getProductData(tabId) {

@@ -343,10 +343,41 @@
             const style = window.getComputedStyle(btn);
             return style.display !== "none" && style.visibility !== "hidden" && !btn.disabled;
           });
-        const selectBtn = buttons.find((btn) => /(?:เลือกเซ็ต|เลือก)/i.test(btn.innerText || btn.textContent || ""));
+        const selectBtn = buttons.find((btn) => /(?:เลือกเซ็ตนี้|เลือกเซ็ต|เลือกสเป[กค](?:นี้)?)/i.test(btn.innerText || btn.textContent || ""));
         if (selectBtn) return selectBtn;
-        if (buttons.length === 1) return buttons[0];
-        if (container.tagName === "BUTTON" || container.getAttribute("role") === "button") return container;
+
+        const titleTargets = [...container.querySelectorAll(
+          "a[href], [role='link'], [class*='title'], [class*='name'], h1, h2, h3, h4, h5, h6"
+        )].filter((el) => {
+          const style = window.getComputedStyle(el);
+          const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+          const href = el.getAttribute("href") || "";
+          return style.display !== "none" && style.visibility !== "hidden" &&
+            matchesTargetTerm(text) &&
+            !/^(?:javascript:|#)/i.test(href) &&
+            !/\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:[?#]|$)/i.test(href);
+        });
+        if (titleTargets.length) {
+          titleTargets.sort((a, b) =>
+            (a.innerText || a.textContent || "").length - (b.innerText || b.textContent || "").length
+          );
+          return titleTargets[0];
+        }
+
+        const textTargets = [...container.querySelectorAll("span, p, div")]
+          .filter((el) => {
+            const style = window.getComputedStyle(el);
+            const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+            return style.display !== "none" && style.visibility !== "hidden" &&
+              matchesTargetTerm(text) &&
+              !el.closest("button, [role='button']");
+          });
+        if (textTargets.length) {
+          textTargets.sort((a, b) =>
+            (a.innerText || a.textContent || "").length - (b.innerText || b.textContent || "").length
+          );
+          return textTargets[0];
+        }
       }
     }
 
@@ -360,7 +391,7 @@
 
     for (const btn of allButtons) {
       const text = (btn.innerText || btn.textContent || "").toLowerCase();
-      if (matchesTargetTerm(text)) {
+      if (matchesTargetTerm(text) && /(?:เลือกเซ็ต|เลือกสเป[กค]|เปิดสเป[กค]|ดูรายละเอียด)/i.test(text)) {
         return btn;
       }
     }
@@ -1729,6 +1760,166 @@
     };
   }
 
+  function extractSpecBuilderFullData() {
+    const prices = extractSpecBuilderSummaryPrices();
+    const baseSpecTitle = extractBaseSpecTitle();
+    const upgradedItems = extractSpecBuilderUpgradedItems();
+    const accessories = extractStandaloneAccessories();
+
+    // Shirt size detection
+    let shirtSize = "";
+    const shirtCandidates = [...document.querySelectorAll("select, input, [role='radiogroup'], [class*='shirt'], [class*='size']")];
+    for (const el of shirtCandidates) {
+      const labelText = (el.closest("label, div")?.innerText || "");
+      if (/เสื้อ|ไซส์|size/i.test(labelText)) {
+        shirtSize = (el.value || el.innerText || "").trim();
+        if (shirtSize) break;
+      }
+    }
+    const customerMsg = typeof findCustomerMessage === "function" ? (findCustomerMessage() || "") : "";
+    const fullText = customerMsg + " " + (document.body?.innerText || "");
+    if (!shirtSize) {
+      const match = fullText.match(/(?:ไซส์เสื้อ|ขนาดเสื้อ|ไซส์|ไซร์|เสื้อยืด|เสื้อ)\s*[:\s-]*\s*([2-4]?[X]?[SMLX]{1,2})\b/i);
+      if (match) shirtSize = match[1].toUpperCase();
+    }
+
+    // Self-pickup discount detection: e.g. "ส่วนลดรับเอง: -฿1,000"
+    let selfPickupDiscount = 0;
+    const discountMatch = fullText.match(/(?:ส่วนลดรับเอง|ลดรับเอง)\s*[:\s-]*[฿B\-]*\s*([\d,]+)/i);
+    if (discountMatch) {
+      selfPickupDiscount = parseFloat(discountMatch[1].replace(/,/g, "")) || 0;
+    }
+
+    // Deposit detection
+    let deposit = 0;
+    const depositMatch = fullText.match(/(?:มัดจำ|จ่ายมัดจำ)\s*[:\s-]*[฿B]?\s*([\d,]+)/i);
+    if (depositMatch) {
+      deposit = parseFloat(depositMatch[1].replace(/,/g, "")) || 0;
+    }
+
+    let totalPrice = parseFloat(prices.totalPrice || "0") || 0;
+    if (!totalPrice && prices.basePrice) {
+      totalPrice = (parseFloat(prices.basePrice) || 0) + (parseFloat(prices.diffPrice) || 0);
+    }
+    if (selfPickupDiscount > 0 && totalPrice > selfPickupDiscount) {
+      // Ensure totalPrice reflects net price with self-pickup discount
+      if (!fullText.includes("ยอดสุทธิชำระ") && !prices.totalPrice) {
+        totalPrice = totalPrice - selfPickupDiscount;
+      }
+    }
+
+    return {
+      baseSpecTitle,
+      basePrice: prices.basePrice,
+      diffPrice: prices.diffPrice,
+      totalPrice: totalPrice || prices.totalPrice,
+      upgradedItems,
+      accessories,
+      shirtSize,
+      selfPickupDiscount,
+      deposit,
+      note: ""
+    };
+  }
+
+  function findDIYModeElement() {
+    const candidates = [...document.querySelectorAll("button, a, label, span, div, p")].filter((el) => {
+      if (!el || el.children.length > 2) return false;
+      const t = (el.innerText || el.textContent || "").trim();
+      return /โหมด\s*DIY/i.test(t);
+    });
+    return candidates[0] || null;
+  }
+
+  function ensureSpecBuilderToSaleOrderButton() {
+    if (!isSpecBuilderPage()) {
+      document.getElementById("ihc-spec-to-sale-order-btn")?.remove();
+      return;
+    }
+
+    if (document.getElementById("ihc-spec-to-sale-order-btn")) return;
+
+    const diyEl = findDIYModeElement();
+    const fallbackTarget =
+      findPlatformButton(/คำนวณบิล/) ||
+      findPlatformButton(/พิมพ์\s*A6/) ||
+      findCalculateButton() ||
+      findResetButton();
+
+    if (!diyEl && (!fallbackTarget || !fallbackTarget.parentElement)) return;
+
+    const btn = document.createElement("button");
+    btn.id = "ihc-spec-to-sale-order-btn";
+    btn.type = "button";
+    btn.innerHTML = `<span style="font-size:15px;">💻</span> <span>ลงเครื่องลูกค้าหน้าร้าน</span>`;
+    Object.assign(btn.style, {
+      marginRight: "8px",
+      marginLeft: "8px",
+      padding: "8px 16px",
+      borderRadius: "8px",
+      border: "none",
+      background: "linear-gradient(135deg, #0284c7 0%, #0369a1 100%)",
+      color: "#ffffff",
+      font: "700 14px Arial,Tahoma,sans-serif",
+      cursor: "pointer",
+      display: "inline-flex",
+      alignItems: "center",
+      gap: "6px",
+      boxShadow: "0 2px 8px rgba(2, 132, 199, 0.35)",
+      transition: "all 0.15s ease",
+      verticalAlign: "middle"
+    });
+
+    btn.addEventListener("mouseenter", () => {
+      btn.style.filter = "brightness(1.1)";
+      btn.style.transform = "translateY(-1px)";
+    });
+    btn.addEventListener("mouseleave", () => {
+      btn.style.filter = "none";
+      btn.style.transform = "none";
+    });
+
+    btn.addEventListener("click", async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+
+      const specData = extractSpecBuilderFullData();
+      if (!specData.baseSpecTitle && (!specData.upgradedItems || specData.upgradedItems.length === 0)) {
+        showStatus("ไม่พบข้อมูลสเปกคอมพิวเตอร์ กรุณาเลือกสเปกตั้งต้นก่อน", true);
+        return;
+      }
+
+      btn.disabled = true;
+      const oldHtml = btn.innerHTML;
+      btn.innerHTML = `<span>⏳</span> <span>กำลังส่งไปหน้าขายหน้าร้าน...</span>`;
+
+      try {
+        const response = await chrome.runtime.sendMessage({
+          type: "OPEN_SALE_ORDER_WITH_SPEC_DATA",
+          data: specData
+        });
+        if (!response?.ok) {
+          showStatus(response?.error || "ส่งข้อมูลไปยังหน้าขายหน้าร้านไม่สำเร็จ", true);
+        } else {
+          showStatus("ส่งสเปกลงเครื่องลูกค้าหน้าร้านแล้ว กรุณาตรวจสอบข้อมูล", false);
+        }
+      } catch (err) {
+        showStatus(err.message || "ส่งข้อมูลไปยังหน้าขายหน้าร้านไม่สำเร็จ", true);
+      } finally {
+        setTimeout(() => {
+          btn.disabled = false;
+          btn.innerHTML = oldHtml;
+        }, 1500);
+      }
+    });
+
+    if (diyEl && diyEl.parentElement) {
+      diyEl.parentElement.insertBefore(btn, diyEl);
+    } else if (fallbackTarget && fallbackTarget.parentElement) {
+      fallbackTarget.parentElement.appendChild(btn);
+    }
+  }
+
   function ensureSpecBuilderToPlatformButton() {
     if (!isSpecBuilderPage()) {
       document.getElementById("ihc-spec-to-platform-calc-btn")?.remove();
@@ -2251,6 +2442,7 @@
   ensurePlatformCalculatorResetButton();
   ensurePlatformCalculatorCopyFeatures();
   ensureSpecBuilderToPlatformButton();
+  ensureSpecBuilderToSaleOrderButton();
   const calcResetIntervalId = window.setInterval(() => {
     if (!chrome?.runtime?.id) {
       clearInterval(calcResetIntervalId);
@@ -2259,5 +2451,6 @@
     ensurePlatformCalculatorResetButton();
     ensurePlatformCalculatorCopyFeatures();
     ensureSpecBuilderToPlatformButton();
+    ensureSpecBuilderToSaleOrderButton();
   }, 700);
 })();

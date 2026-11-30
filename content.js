@@ -307,6 +307,26 @@
     return `+${pricePart} ${(product.title || "").trim()}`;
   }
 
+  function extractDIYParts() {
+    const parts = [];
+    const rows = [...document.querySelectorAll(".diy-product-item, .diy-item, [class*='diy-item'], [class*='part-row'], [class*='spec-item'], tr")];
+    for (const row of rows) {
+      const text = (row.innerText || "").trim();
+      if (!text || text.length < 8) continue;
+      const priceMatch = text.match(/[฿B]\s*([\d,]+)/);
+      if (!priceMatch) continue;
+      const price = parseFloat(priceMatch[1].replace(/,/g, "")) || 0;
+      const lines = text.split("\n").map(l => l.trim()).filter(Boolean);
+      const title = lines.find(l => l.length >= 8 && !/^\d+$/.test(l) && !/[฿B]/.test(l) && !/^(CPU|VGA|RAM|SSD|PSU|CASE|MAINBOARD|ลบ|เปลี่ยน|เพิ่ม|ยอดรวม|ชิ้น)$/i.test(l));
+      if (title && price > 0) {
+        if (!parts.some(p => p.title === title)) {
+          parts.push({ title, price });
+        }
+      }
+    }
+    return parts;
+  }
+
   function extractDIYPrice() {
     const labels = [...document.querySelectorAll("body *")]
       .filter((el) => el.children.length === 0 && /ยอดรวมสุทธิ\s*:?\s*/.test(el.innerText || ""));
@@ -590,6 +610,19 @@
 
   async function doCopy(kind = "both", isAutoRetry = false) {
     try {
+      if (kind === "sale-order-diy") {
+        const parts = extractDIYParts();
+        const priceStr = extractDIYPrice();
+        const totalPrice = parseFloat((priceStr || "0").replace(/[^\d.]/g, "")) || 0;
+        const result = await chrome.runtime.sendMessage({
+          type: "OPEN_SALE_ORDER_WITH_DIY_DATA",
+          data: { parts, totalPrice }
+        });
+        if (!result?.ok) throw new Error(result?.error || "ส่งข้อมูล DIY ไปยังหน้าขายหน้าร้านไม่สำเร็จ");
+        showToast("ส่งสเปก DIY ลงเครื่องลูกค้าหน้าร้านแล้ว กรุณาตรวจสอบข้อมูล");
+        return;
+      }
+
       if (kind === "diy-admeta-zaapi") {
         await calculateAdmetaAndSendToZaapi();
         return;
@@ -690,7 +723,7 @@
     if (isDIYShare) {
       return isPlatform
         ? '<button data-action="platform-calc-diy">คำนวณราคาสินค้าแพลตฟอร์ม</button><button class="secondary" data-action="platform-calc-diy-reset">คำนวณพร้อมรีเซ็ตรายการเก่าออก</button>'
-        : '<button data-action="diy-admeta-zaapi">คำนวณใน AdMeta แล้วใส่ข้อความใน Zaapi</button><button class="secondary" data-action="diy-zaapi">ใส่เฉพาะลิงก์ + ราคาใน Zaapi (ไม่ส่ง)</button>';
+        : '<button data-action="sale-order-diy" style="background:linear-gradient(135deg,#0284c7,#0369a1);color:#fff;font-weight:700;">ลงเครื่องลูกค้าหน้าร้าน (จัดสเปกเอง)</button><button data-action="diy-admeta-zaapi">คำนวณใน AdMeta แล้วใส่ข้อความใน Zaapi</button><button class="secondary" data-action="diy-zaapi">ใส่เฉพาะลิงก์ + ราคาใน Zaapi (ไม่ส่ง)</button>';
     }
     if (!hasProduct) return "";
     const promoBtn = isPromoSet ? '<button data-action="promo-admeta-upgrade">เปิดเซ็ตโปรใน AdMeta เพื่ออัปเกรด/คำนวณราคา</button>' : "";
