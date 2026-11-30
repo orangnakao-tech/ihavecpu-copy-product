@@ -1829,8 +1829,11 @@
       return /โหมด\s*DIY/i.test(t);
     });
     if (candidates.length === 0) return null;
-    const el = candidates[0];
-    return el.closest("button, a, [role='button']") || el;
+    const topCandidate = candidates.find((c) => {
+      const rect = c.getBoundingClientRect();
+      return rect.top > 0 && rect.top < 350;
+    }) || candidates[0];
+    return topCandidate.closest("button, a, [role='button']") || topCandidate;
   }
 
   function findHeaderActionsBar() {
@@ -1841,7 +1844,8 @@
 
     const otherHeaderBtn = [...document.querySelectorAll("button, a, [role='button']")].find((el) => {
       const t = (el.innerText || el.textContent || "").trim();
-      return /ฟีเจอร์เสริม|เช็คสาขา|ประวัติ/i.test(t);
+      const rect = el.getBoundingClientRect();
+      return rect.top > 0 && rect.top < 350 && /ฟีเจอร์เสริม|เช็คสาขา|ประวัติ/i.test(t);
     });
     if (otherHeaderBtn && otherHeaderBtn.parentElement) {
       return { container: otherHeaderBtn.parentElement, refElement: otherHeaderBtn };
@@ -1876,7 +1880,8 @@
     btn = document.createElement("button");
     btn.id = "ihc-spec-to-sale-order-btn";
     btn.type = "button";
-    btn.innerHTML = `<span style="font-size:14px;display:inline-flex;align-items:center;">💻</span> <span>ลงเครื่องลูกค้าหน้าร้าน</span>`;
+    btn.title = "ลงเครื่องลูกค้าหน้าร้าน (ส่งสเปกไปหน้าสร้างคำสั่งซื้อ)";
+    btn.innerHTML = `<span style="font-size:13px;line-height:1;display:inline-flex;align-items:center;">💻</span> <span>ลงเครื่องหน้าร้าน</span>`;
     
     if (headerBar?.refElement?.className) {
       btn.className = headerBar.refElement.className;
@@ -1884,15 +1889,20 @@
 
     Object.assign(btn.style, {
       borderRadius: "9999px",
-      padding: "6px 14px",
-      fontSize: "13px",
+      padding: "3px 10px",
+      height: "28px",
+      minHeight: "26px",
+      maxHeight: "30px",
+      fontSize: "12px",
       fontWeight: "700",
       fontFamily: "inherit",
-      lineHeight: "1.2",
+      lineHeight: "1",
       display: "inline-flex",
       alignItems: "center",
       justifyContent: "center",
-      gap: "6px",
+      gap: "4px",
+      margin: "0 4px",
+      flexShrink: "0",
       background: "linear-gradient(135deg, #d71920 0%, #b91c1c 100%)",
       color: "#ffffff",
       border: "none",
@@ -1906,10 +1916,12 @@
     btn.addEventListener("mouseenter", () => {
       btn.style.filter = "brightness(1.12)";
       btn.style.boxShadow = "0 2px 6px rgba(0, 0, 0, 0.25)";
+      btn.style.transform = "translateY(-1px)";
     });
     btn.addEventListener("mouseleave", () => {
       btn.style.filter = "none";
       btn.style.boxShadow = "0 1px 3px rgba(0, 0, 0, 0.18)";
+      btn.style.transform = "none";
     });
 
     btn.addEventListener("click", async (event) => {
