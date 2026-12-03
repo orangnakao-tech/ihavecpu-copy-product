@@ -29,7 +29,10 @@
         .map((el) => (el.textContent || "").replace(/\s+/g, " ").trim())
         .filter((t) => t.length >= 3 && t.length <= 45);
       const staffLine = nodes.find(isValidStaffName);
-      const branchLine = nodes.find((t) => /(สาขา|สำนักงานใหญ่|นครนายก|กทม|รามอินทรา|บางนา|รังสิต)/i.test(t));
+      const branchLine = nodes.find((t) =>
+        /(สาขา|สำนักงานใหญ่|กทม|รามอินทรา|บางนา|รังสิต)/i.test(t) ||
+        /^\d+\s*[-–]\s*[ก-๙]/u.test(t)
+      );
       if (staffLine) {
         const cleanBranch = (branchLine || "").replace(/^[^\u0E00-\u0E7Fa-zA-Z0-9]+/, "").replace(/\s+/g, " ").trim();
         chrome.runtime.sendMessage({
@@ -77,9 +80,15 @@
 
   function isSpecBuilderPage() {
     if (location.hostname !== "admeta.me") return false;
+    if (/^\/admin\/spec-diy(?:\/|$)/i.test(location.pathname)) return false;
     if (/\/(?:admin\/)?spec-builder(?:-v\d+)?/i.test(location.pathname)) return true;
     const bodyText = document.body?.innerText || "";
     return /จัดสเป[กค]|Spec\s*Builder|ราคาสเป[กค]ตั้งต้น|สเป[กค]คอมพิวเตอร์ตั้งต้น/i.test(bodyText);
+  }
+
+  function isSpecDIYPage() {
+    return location.hostname === "admeta.me" &&
+      /^\/admin\/spec-diy\/[^/]+\/?$/i.test(location.pathname);
   }
 
   function isCleanSpecBuilderRoot() {
@@ -1548,6 +1557,24 @@
   function parseComponentRow(rowEl) {
     const fullText = (rowEl.innerText || "").trim();
     if (!fullText) return null;
+    const categoryLine = fullText.split("\n").map((line) => line.trim()).find((line) =>
+      /^(?:MONITOR|CASE|POWER\s*SUPPLY|PSU|STORAGE|SSD|MEMORY|RAM|GRAPHIC\s*CARD|VGA|MAINBOARD|COOLING\s*SYSTEM|CS|CPU)\b(?:\s*\([^)]*\))?(?:\s|$)/i.test(line)
+    );
+    const explicitCategory = categoryLine ? categoryLine.match(/^(MONITOR|CASE|POWER\s*SUPPLY|PSU|STORAGE|SSD|MEMORY|RAM|GRAPHIC\s*CARD|VGA|MAINBOARD|COOLING\s*SYSTEM|CS|CPU)/i)?.[1] : "";
+    const oldSpecInput = [...rowEl.querySelectorAll("input, textarea")].some((input) =>
+      /^\s*เดิม\s*:/i.test(String(input.value || ""))
+    );
+    if (oldSpecInput) return null;
+
+    const struckThroughLines = [...rowEl.querySelectorAll("*")]
+      .filter((el) => {
+        const style = getComputedStyle(el);
+        return style.textDecorationLine.includes("line-through") && !(el.children.length > 0 &&
+          [...el.children].some((child) => getComputedStyle(child).textDecorationLine.includes("line-through")));
+      })
+      .flatMap((el) => (el.innerText || el.textContent || "").split("\n"))
+      .map((line) => line.replace(/\s+/g, " ").trim())
+      .filter((line) => line.length > 5);
 
     const isReplacement = /ทดแทน/i.test(fullText) || [...rowEl.querySelectorAll("i, svg, span")].some((icon) =>
       /replace|refresh|sync|reload/i.test(icon.className || "")
@@ -1571,9 +1598,19 @@
     const lines = fullText.split("\n").map((l) => l.trim()).filter(Boolean);
     const oldLineIndex = lines.findIndex((l) => /^เดิม\s*:/i.test(l));
 
+    if (oldLineIndex !== -1) {
+      const oldSpecTitle = lines[oldLineIndex].replace(/^เดิม\s*:\s*/i, "").trim();
+      const nextLineIsUpgrade = lines.slice(oldLineIndex + 1).some((line) =>
+        /^\+\s*[\d,]+/.test(line) || /^ทดแทน(?:\s|$)/i.test(line)
+      );
+      if (oldSpecTitle && !nextLineIsUpgrade) return null;
+    }
+
     if (oldLineIndex !== -1 && lines[oldLineIndex + 1]) {
       const nextLine = lines[oldLineIndex + 1];
-      if (!/^\+\s*[\d,]+/.test(nextLine) && !/^(เปลี่ยน|เพิ่มสินค้า|↺|ทดแทน)$/i.test(nextLine)) {
+      if (!/^\+\s*[\d,]+/.test(nextLine) &&
+          !/^(เปลี่ยน|เพิ่มสินค้า|↺|ทดแทน)$/i.test(nextLine) &&
+          !struckThroughLines.some((oldTitle) => nextLine.includes(oldTitle) || oldTitle.includes(nextLine))) {
         newTitle = nextLine;
       }
     }
@@ -1584,6 +1621,7 @@
         if (/^\+\s*[\d,]+/.test(l)) return false;
         if (/^(เปลี่ยน|เพิ่มสินค้า|รีเซ็ต|ลบ|คืนค่า|↺|แนะนำอัปเกรด|ลดงบ|ทดแทน)$/i.test(l)) return false;
         if (/^(CPU|Mainboard|VGA|RAM|SSD|PSU|CASE|CS|Monitor|อุปกรณ์เสริม)\s*:?$/i.test(l)) return false;
+        if (struckThroughLines.some((oldTitle) => l.includes(oldTitle) || oldTitle.includes(l))) return false;
         return l.length > 5;
       });
       if (candidates.length > 0) {
@@ -1598,15 +1636,23 @@
 
     if (!newTitle || newTitle.length < 3) return null;
 
-    const cleanTitle = newTitle.replace(/^\+?\s*(?:อั[พฟ]เกรด|ทดแทน)\s*/i, "").trim();
+    const cleanTitle = newTitle
+      .replace(/^\+?\s*(?:อั[พฟ]เกรด|ทดแทน)\s*/i, "")
+      .replace(/^(?:(?:CPU|MAINBOARD|VGA|RAM|SSD|PSU|CASE|CS|MONITOR|COOLER|COOLING\s+SYSTEM|GRAPHIC\s+CARD|MEMORY|STORAGE|POWER\s+SUPPLY|ACCESSORY)(?:\s*\([^)]*\))?\s*[:：-]?\s*)+/i, "")
+      .trim();
     const prefix = isReplacement ? "+ทดแทน " : "+อัพเกรด ";
     const formattedTitle = `${prefix}${cleanTitle}`;
+    const quantityInput = rowEl.querySelector('input[type="number"], input[name*="qty" i], input[placeholder*="จำนวน"]');
+    const quantityMatch = fullText.match(/[x×]\s*(\d+)\s*ชิ้น/i);
 
     return {
       title: formattedTitle,
       rawTitle: cleanTitle,
+      category: explicitCategory,
       price: upgradePrice,
-      qty: 1,
+      qty: quantityInput?.value
+        ? Math.max(1, parseInt(quantityInput.value, 10) || 1)
+        : (quantityMatch ? Number(quantityMatch[1]) : 1),
       isReplacement
     };
   }
@@ -1634,6 +1680,10 @@
       const r = el.getBoundingClientRect();
       if (r.height < 30 || r.height > 120 || r.width < 350) return false;
       const t = (el.innerText || "");
+      const hasOldSpecValue = [...el.querySelectorAll("input, textarea")].some((input) =>
+        /^\s*เดิม\s*:/i.test(String(input.value || ""))
+      );
+      if (hasOldSpecValue || /(?:^|\n)\s*เดิม\s*:/im.test(t)) return false;
       const hasPrice = /[฿B]\s*[\d,]+/.test(t) || /[\d,]+\s*[฿B]/.test(t);
       const hasDeleteOrQty = el.querySelector("button, [role='button'], i, svg") &&
         [...el.querySelectorAll("button, i, svg")].some((b) => /trash|delete|remove|ลบ/.test((b.className || "") + (b.title || "")));
@@ -1655,32 +1705,53 @@
       const fullText = (row.innerText || "").trim();
       const lines = fullText.split("\n").map((l) => l.trim()).filter(Boolean);
 
-      const priceMatches = [...fullText.matchAll(/[฿B]\s*([\d,]+)/g)];
+      const priceMatches = [...fullText.matchAll(/฿\s*([\d,]+)|(?:^|\s)B\s*([\d,]+)/gi)];
       let unitPrice = 0;
       if (priceMatches.length > 0) {
-        unitPrice = parseInt(priceMatches[0][1].replace(/,/g, ""), 10) || 0;
+        const amount = priceMatches[0][1] || priceMatches[0][2];
+        unitPrice = parseInt(amount.replace(/,/g, ""), 10) || 0;
       }
 
       let qty = 1;
-      const qtyInput = row.querySelector("input[type='number'], input");
+      const qtyInput = row.querySelector("input[type='number'], input[name*='qty' i]");
       if (qtyInput && qtyInput.value) {
         qty = parseInt(qtyInput.value, 10) || 1;
       } else {
-        const qtyMatch = fullText.match(/(?:[-–]\s*)(\d+)(?:\s*[+＋])/);
+        const qtyMatch = fullText.match(/[x×]\s*(\d+)\s*ชิ้น/i);
         if (qtyMatch) qty = parseInt(qtyMatch[1], 10) || 1;
       }
 
-      const titleCandidates = lines.filter((l) => {
+      const titleCandidates = lines.map((line) => {
+        if (/^\s*เดิม\s*:/i.test(line)) return "";
+        const headerTokens = [
+          /รายการ\s*\(\s*\d+\s*\)/i,
+          /ราคา\s*\/\s*หน่วย/i,
+          /จำนวน/,
+          /ราคารวม/
+        ];
+        if (headerTokens.filter((pattern) => pattern.test(line)).length >= 2) {
+          return line.replace(/รายการ\s*\(\s*\d+\s*\)|ราคา\s*\/\s*หน่วย|จำนวน|ราคารวม/gi, " ").replace(/\s+/g, " ").trim();
+        }
+        return line;
+      }).filter((l) => {
+        if (!l) return false;
+        if (/^\s*เดิม\s*:/i.test(l)) return false;
         if (/^[฿B]\s*[\d,]+/.test(l)) return false;
         if (/^[\d,]+\s*[฿B]/.test(l)) return false;
-        if (/^[-+–+1-9]$/.test(l)) return false;
-        if (/^(ลบ|แก้ไข|เพิ่ม|ราคา|จำนวน|ราคารวม)$/i.test(l)) return false;
-        if (l.includes("นครนายก") || l.includes("สินค้าเหลือน้อย")) return false;
-        return l.length > 8;
+        if (/^\d{8,}$/.test(l)) return false;
+        if (/^\s*รายการ\s*\(\s*\d+\s*\)\s*$/i.test(l)) return false;
+        if (/^\s*ราคา\s*\/\s*หน่วย\s*$/i.test(l)) return false;
+        if (/^\s*(?:จำนวน|ราคารวม|ลบ|แก้ไข|เพิ่ม|ราคา)\s*$/i.test(l)) return false;
+        if (/^\s*\d+\s*[-–]\s*[ก-๙]/u.test(l) || l.includes("สินค้าเหลือน้อย")) return false;
+        return l.length > 8 && /[\p{L}]/u.test(l);
       });
 
       if (titleCandidates.length > 0 && unitPrice > 0) {
-        const cleanTitle = titleCandidates[0].replace(/^[฿B\d,\s]+/, "").trim();
+        const cleanTitle = titleCandidates[0]
+          .replace(/^[฿B\d,\s]+/, "")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (/^\s*(?:รายการ\s*\(\s*\d+\s*\)|ราคา\s*\/\s*หน่วย|จำนวน|ราคารวม)/i.test(cleanTitle)) continue;
         items.push({
           title: cleanTitle,
           rawTitle: cleanTitle,
@@ -1734,7 +1805,6 @@
       const key = (it.rawTitle || it.title).toLowerCase().replace(/\s+/g, " ").trim();
       if (!seenTitles.has(key)) {
         seenTitles.add(key);
-        it.qty = 1;
         finalItems.push(it);
       }
     }
@@ -1760,66 +1830,413 @@
     };
   }
 
+  function extractAdmetaCustomerPanelData() {
+    const normalizeText = (value) => String(value || "").replace(/\s+/g, " ").trim();
+    const isVisibleControl = (el) => {
+      if (!el) return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+    const isDeliveryBtn = (button) => {
+      const text = normalizeText(button.innerText || button.textContent);
+      if (!text || text.length > 40 || /ที่อยู่จัดส่ง|ค่าจัดส่ง|วิธีจัดส่ง/.test(text)) return false;
+      return /(?:^|[\s\p{Emoji_Presentation}\p{Extended_Pictographic}])จัดส่ง(?:$|\s|ฟรี|ถึงบ้าน|พัสดุ|ด่วน|\()/u.test(text);
+    };
+    const isPickupBtn = (button) => {
+      const text = normalizeText(button.innerText || button.textContent);
+      if (!text || text.length > 50) return false;
+      return /รับที่สาขา|รับเองที่สาขา|รับหน้าร้าน/.test(text);
+    };
+    const isActiveToggle = (el) => {
+      if (!el) return false;
+      if (el.classList.contains("on") || el.classList.contains("active")) return true;
+      if (el.getAttribute("aria-pressed") === "true" || el.getAttribute("aria-checked") === "true") return true;
+      if (el.getAttribute("data-active") === "true" || el.getAttribute("data-state") === "on") return true;
+      if (el instanceof HTMLInputElement && el.checked) return true;
+      if (el.querySelector('input[type="radio"]:checked, input[type="checkbox"]:checked')) return true;
+      return false;
+    };
+    const hasDeliveryControls = (el) => {
+      if (!el) return false;
+      const btns = [...el.querySelectorAll("button, [role='button'], label")];
+      return btns.some(isDeliveryBtn) || btns.some(isPickupBtn);
+    };
+    const isTooBroadContainer = (el) => {
+      if (!el || el === document.body || el === document.documentElement) return true;
+      if (el.querySelector('input[placeholder*="พิมพ์ชื่อเซ็ต"], input[placeholder*="วางลิงก์ DIY"]')) return true;
+      const inputCount = el.querySelectorAll("input:not([type='hidden']), textarea").length;
+      return inputCount > 20;
+    };
+
+    const headingCandidates = [...document.querySelectorAll("h1, h2, h3, h4, h5, h6, legend, span, div, p")]
+      .filter((el) => {
+        if (el.children.length > 2) return false;
+        const text = normalizeText(el.innerText || el.textContent);
+        return text === "ข้อมูลลูกค้า" || /^(?:[^\p{L}\p{N}]*\s*)?ข้อมูลลูกค้า(?:\s*\([^)]*\))?$/u.test(text);
+      })
+      .sort((a, b) => {
+        const aExact = normalizeText(a.innerText || a.textContent) === "ข้อมูลลูกค้า" ? 0 : 1;
+        const bExact = normalizeText(b.innerText || b.textContent) === "ข้อมูลลูกค้า" ? 0 : 1;
+        return aExact - bExact;
+      });
+
+    let customerPanel = null;
+    for (const heading of headingCandidates) {
+      let container = heading;
+      let fallbackContainer = null;
+      let richContainer = null;
+      for (let depth = 0; container && depth < 8 && !isTooBroadContainer(container); depth++, container = container.parentElement) {
+        const allControls = [...container.querySelectorAll("input:not([type='hidden']), select, textarea")];
+        const visibleInputs = allControls.filter((c) => c.tagName !== "SELECT" && isVisibleControl(c));
+        if (allControls.length > 0 && !fallbackContainer) fallbackContainer = container;
+        if (visibleInputs.length >= 2 || allControls.length >= 2) {
+          if (!fallbackContainer || fallbackContainer.querySelectorAll("input:not([type='hidden']), textarea").length < 2) {
+            fallbackContainer = container;
+          }
+          if (hasDeliveryControls(container) || container.querySelector(".tai-area") || container.querySelector("select")) {
+            richContainer = container;
+            break;
+          }
+        }
+      }
+      customerPanel = richContainer || fallbackContainer;
+      if (customerPanel) break;
+    }
+
+    let rightPanelScope = customerPanel;
+    if (rightPanelScope) {
+      let walker = rightPanelScope;
+      for (let depth = 0; walker && depth < 3 && !isTooBroadContainer(walker); depth++, walker = walker.parentElement) {
+        if (hasDeliveryControls(walker)) {
+          rightPanelScope = walker;
+          break;
+        }
+      }
+    }
+
+    const readControlValue = (control) => {
+      if (!control) return "";
+      if (control instanceof HTMLSelectElement) {
+        return normalizeText(control.selectedOptions?.[0]?.textContent || control.value || "");
+      }
+      return String(control.value || "").trim();
+    };
+
+    const readCustomerField = (pattern, { excludePattern = null, includeSelect = true } = {}) => {
+      if (!customerPanel) return "";
+      const selector = includeSelect
+        ? "input:not([type='hidden']):not([type='radio']):not([type='checkbox']), textarea, select"
+        : "input:not([type='hidden']):not([type='radio']):not([type='checkbox']), textarea";
+      const allControls = [...customerPanel.querySelectorAll(selector)];
+      const visibleControls = allControls.filter(isVisibleControl);
+      const orderedControls = [...visibleControls, ...allControls.filter((c) => !visibleControls.includes(c))];
+
+      const matchesControlMeta = (control) => {
+        const attrs = [
+          control.getAttribute("aria-label"),
+          control.getAttribute("placeholder"),
+          control.getAttribute("name"),
+          control.id
+        ].filter(Boolean).map((v) => String(v).replace(/[_-]+/g, " ").trim());
+        if (excludePattern && attrs.some((a) => excludePattern.test(a))) return false;
+        return attrs.some((a) => pattern.test(a));
+      };
+
+      const attributedControl = orderedControls.find(matchesControlMeta);
+      if (attributedControl) return readControlValue(attributedControl);
+
+      const labels = [...customerPanel.querySelectorAll("label, span, div, p")].filter((el) => {
+        if (el.children.length > 1) return false;
+        const text = normalizeText(el.innerText || el.textContent).replace(/[_-]+/g, " ");
+        if (!text || text.length > 40) return false;
+        if (excludePattern && excludePattern.test(text)) return false;
+        return pattern.test(text);
+      });
+
+      for (const label of labels) {
+        if (label instanceof HTMLLabelElement && label.htmlFor) {
+          const target = document.getElementById(label.htmlFor);
+          if (target && customerPanel.contains(target)) {
+            return readControlValue(target);
+          }
+        }
+        let container = label.closest("label") || label;
+        for (let depth = 0; container && container !== customerPanel.parentElement && depth < 5; depth++, container = container.parentElement) {
+          const matching = orderedControls.filter((control) => container.contains(control));
+          if (matching.length === 1) {
+            return readControlValue(matching[0]);
+          }
+        }
+      }
+      return "";
+    };
+
+    const toggleScope = rightPanelScope || customerPanel;
+    const deliveryCandidates = toggleScope ? [...toggleScope.querySelectorAll("button, [role='button'], label")] : [];
+    const activeDeliveryBtn = deliveryCandidates.find((btn) => isDeliveryBtn(btn) && isActiveToggle(btn));
+    const activePickupBtn = deliveryCandidates.find((btn) => isPickupBtn(btn) && isActiveToggle(btn));
+    const deliveryMode = activeDeliveryBtn ? "delivery" : activePickupBtn ? "pickup" : "";
+
+    const extractShirtSize = () => {
+      const scopes = [customerPanel, rightPanelScope].filter(Boolean);
+      const isShirtSelect = (select) => {
+        const meta = `${select.getAttribute("aria-label") || ""} ${select.name || ""} ${select.id || ""}`;
+        if (/ไซส์เสื้อ|เสื้อ|shirt/i.test(meta)) return true;
+        const optionTexts = [...select.options].map((opt) => normalizeText(opt.textContent));
+        const sizeMatches = optionTexts.filter((t) => /^(?:XS|S|M|L|XL|2XL|3XL|4XL|5XL)$/i.test(t));
+        return sizeMatches.length >= 3;
+      };
+
+      let rawSize = "";
+      for (const scope of scopes) {
+        const selects = [...scope.querySelectorAll("select")];
+        const shirtSelect = selects.find(isShirtSelect);
+        if (shirtSelect) {
+          rawSize = normalizeText(shirtSelect.selectedOptions?.[0]?.textContent || shirtSelect.value || "");
+          break;
+        }
+      }
+
+      if (!rawSize) {
+        rawSize = readCustomerField(/^(?:ไซส์)?เสื้อ(?:\s|$|:)/i, { includeSelect: true });
+      }
+
+      if (!rawSize && toggleScope) {
+        const shirtLabels = [...toggleScope.querySelectorAll("label, span, div, p")].filter((el) => {
+          if (el.children.length > 1) return false;
+          const text = normalizeText(el.innerText || el.textContent);
+          return /^(?:ไซส์)?เสื้อ(?:\s|$|:)/i.test(text) && text.length <= 25;
+        });
+        for (const label of shirtLabels) {
+          let container = label.parentElement;
+          for (let depth = 0; container && depth < 4 && !isTooBroadContainer(container); depth++, container = container.parentElement) {
+            const activeSizeBtn = [...container.querySelectorAll("button, [role='button']")].find((btn) => {
+              const txt = normalizeText(btn.innerText || btn.textContent);
+              return /^(?:ไม่ระบุ|XS|S|M|L|XL|2XL|3XL|4XL|5XL)$/i.test(txt) && isActiveToggle(btn);
+            });
+            if (activeSizeBtn) {
+              rawSize = normalizeText(activeSizeBtn.innerText || activeSizeBtn.textContent);
+              break;
+            }
+          }
+          if (rawSize) break;
+        }
+      }
+
+      const cleaned = rawSize.replace(/^(?:ไซส์)?เสื้อ\s*/i, "").trim();
+      if (!cleaned || /^(?:ไม่ระบุ|-|none|เลือก(?:ไซส์)?เสื้อ?)$/i.test(cleaned)) return "";
+      return cleaned;
+    };
+
+    const postalAreaElement = (customerPanel || rightPanelScope)?.querySelector(".tai-area") || null;
+    const rawPostalArea = postalAreaElement?.classList.contains("empty") ? "" : normalizeText(
+      postalAreaElement?.getAttribute("title") ||
+      postalAreaElement?.innerText ||
+      postalAreaElement?.textContent ||
+      ""
+    );
+    const postalArea = /^(?:-|ไม่พบ|กรอกรหัส|เลือกพื้นที่)/i.test(rawPostalArea) ? "" : rawPostalArea;
+
+    const customerName = readCustomerField(
+      /(?:^|\s)(?:ชื่อลูกค้า|ชื่อผู้ซื้อ|ชื่อผู้รับ|ชื่อ\s*นามสกุล|ชื่อ\s*สกุล|ชื่อ|customer\s*name|full\s*name|first\s*name)(?:\s|$|\(|:|\.)/i,
+      { excludePattern: /ชื่อเซ็ต|ชื่อสินค้า|ชื่อสเป|ชื่อรุ่น/, includeSelect: false }
+    );
+    const phoneNumber = readCustomerField(
+      /(?:^|\s)(?:เบอร์โทรศัพท์|เบอร์โทร|หมายเลขโทรศัพท์|โทรศัพท์|โทร|เบอร์|phone|tel|mobile)(?:\s|$|\(|:|\.|0x)/i,
+      { includeSelect: false }
+    );
+    const address = readCustomerField(
+      /(?:บ้านเลขที่|หมู่\s*\/\s*ซอย|ที่อยู่จัดส่ง|ที่อยู่|address)/i,
+      { excludePattern: /รหัสไปรษณีย์|รหัส\s*ปณ/, includeSelect: false }
+    );
+    const postalCode = readCustomerField(
+      /(?:รหัส\s*ปณ\.?|รหัสไปรษณีย์|zipcode|zip\s*code|postal\s*code|postcode)/i,
+      { includeSelect: false }
+    );
+    const subdistrict = readCustomerField(/^(?:แขวง\s*\/\s*ตำบล|ตำบล\s*\/\s*แขวง|ตำบล|แขวง)(?:\s|$|:)/i, { includeSelect: true });
+    const district = readCustomerField(/^(?:เขต\s*\/\s*อำเภอ|อำเภอ\s*\/\s*เขต|อำเภอ|เขต)(?:\s|$|:)/i, { includeSelect: true });
+    const province = readCustomerField(/^(?:จังหวัด)(?:\s|$|:)/i, { includeSelect: true });
+    const deposit = readCustomerField(/^(?:มัดจำ|จ่ายมัดจำ|ยอดมัดจำ|deposit)(?:\s|$|:|\()/i, { includeSelect: false });
+    const shirtSize = extractShirtSize();
+
+    return {
+      hasCustomerPanel: Boolean(customerPanel),
+      customerName,
+      phoneNumber,
+      address,
+      postalCode,
+      postalArea,
+      subdistrict,
+      district,
+      province,
+      deliveryMode,
+      shirtSize,
+      deposit
+    };
+  }
+
   function extractSpecBuilderFullData() {
     const prices = extractSpecBuilderSummaryPrices();
     const baseSpecTitle = extractBaseSpecTitle();
-    const upgradedItems = extractSpecBuilderUpgradedItems();
-    const accessories = extractStandaloneAccessories();
+    const upgradedItems = extractSpecBuilderUpgradedItems().filter((item) => !item.isAccessory);
+    const standaloneItems = extractStandaloneAccessories();
+    const customerData = extractAdmetaCustomerPanelData();
 
-    // Shirt size detection
-    let shirtSize = "";
-    const shirtCandidates = [...document.querySelectorAll("select, input, [role='radiogroup'], [class*='shirt'], [class*='size']")];
-    for (const el of shirtCandidates) {
-      const labelText = (el.closest("label, div")?.innerText || "");
-      if (/เสื้อ|ไซส์|size/i.test(labelText)) {
-        shirtSize = (el.value || el.innerText || "").trim();
-        if (shirtSize) break;
-      }
-    }
-    const customerMsg = typeof findCustomerMessage === "function" ? (findCustomerMessage() || "") : "";
-    const fullText = customerMsg + " " + (document.body?.innerText || "");
-    if (!shirtSize) {
-      const match = fullText.match(/(?:ไซส์เสื้อ|ขนาดเสื้อ|ไซส์|ไซร์|เสื้อยืด|เสื้อ)\s*[:\s-]*\s*([2-4]?[X]?[SMLX]{1,2})\b/i);
-      if (match) shirtSize = match[1].toUpperCase();
-    }
-
-    // Self-pickup discount detection: e.g. "ส่วนลดรับเอง: -฿1,000"
-    let selfPickupDiscount = 0;
-    const discountMatch = fullText.match(/(?:ส่วนลดรับเอง|ลดรับเอง)\s*[:\s-]*[฿B\-]*\s*([\d,]+)/i);
-    if (discountMatch) {
-      selfPickupDiscount = parseFloat(discountMatch[1].replace(/,/g, "")) || 0;
-    }
-
-    // Deposit detection
-    let deposit = 0;
-    const depositMatch = fullText.match(/(?:มัดจำ|จ่ายมัดจำ)\s*[:\s-]*[฿B]?\s*([\d,]+)/i);
-    if (depositMatch) {
-      deposit = parseFloat(depositMatch[1].replace(/,/g, "")) || 0;
-    }
+    const sourceText = `${typeof findCustomerMessage === "function" ? findCustomerMessage() || "" : ""} ${document.body?.innerText || ""}`;
+    const pickupDiscountMatch = sourceText.match(/ส่วนลดรับเอง\s*[:：]?\s*\**\s*-\s*[฿B]?\s*([\d,]+)\s*\**/i);
+    const note = pickupDiscountMatch
+      ? `รับเองหน้าร้านลด ${pickupDiscountMatch[1].replace(/,/g, "")} บาทเรียบร้อย`
+      : "";
 
     let totalPrice = parseFloat(prices.totalPrice || "0") || 0;
     if (!totalPrice && prices.basePrice) {
       totalPrice = (parseFloat(prices.basePrice) || 0) + (parseFloat(prices.diffPrice) || 0);
     }
-    if (selfPickupDiscount > 0 && totalPrice > selfPickupDiscount) {
-      // Ensure totalPrice reflects net price with self-pickup discount
-      if (!fullText.includes("ยอดสุทธิชำระ") && !prices.totalPrice) {
-        totalPrice = totalPrice - selfPickupDiscount;
-      }
-    }
 
-    return {
+    const saleOrderData = {
       baseSpecTitle,
       basePrice: prices.basePrice,
       diffPrice: prices.diffPrice,
       totalPrice: totalPrice || prices.totalPrice,
+      hasCustomerPanel: customerData.hasCustomerPanel,
+      customerName: customerData.customerName,
+      phoneNumber: customerData.phoneNumber,
+      address: customerData.address,
+      postalCode: customerData.postalCode,
+      postalArea: customerData.postalArea,
+      subdistrict: customerData.subdistrict,
+      district: customerData.district,
+      province: customerData.province,
+      deliveryMode: customerData.deliveryMode,
+      shirtSize: customerData.shirtSize,
+      deposit: customerData.deposit,
+      note,
       upgradedItems,
-      accessories,
-      shirtSize,
-      selfPickupDiscount,
-      deposit,
+      standaloneItems
+    };
+    console.info("[iHAVECPU] Procom customer data extracted", {
+      customerName: saleOrderData.customerName,
+      phoneNumber: saleOrderData.phoneNumber,
+      deliveryMode: saleOrderData.deliveryMode,
+      address: saleOrderData.address,
+      postalCode: saleOrderData.postalCode,
+      postalArea: saleOrderData.postalArea,
+      subdistrict: saleOrderData.subdistrict,
+      district: saleOrderData.district,
+      province: saleOrderData.province,
+      shirtSize: saleOrderData.shirtSize,
+      deposit: saleOrderData.deposit
+    });
+    return saleOrderData;
+  }
+
+  function extractSpecDIYSaleOrderData() {
+    const categoryOrder = [
+      "CPU", "Cooling System", "Mainboard", "Graphic card", "Memory",
+      "Storage", "Power Supply", "Case", "Monitor"
+    ];
+    const categoryRank = new Map(categoryOrder.map((category, index) => [category, index]));
+    const rowByTitle = new Map();
+    const processedRows = new Set();
+    const productImages = [...document.querySelectorAll("img[alt]")];
+
+    for (const image of productImages) {
+      const title = String(image.alt || "").replace(/\s+/g, " ").trim();
+      if (!title) continue;
+
+      let row = image;
+      while (row && row !== document.body) {
+        const rowText = (row.innerText || "").replace(/\s+/g, " ").trim();
+        const changeButtons = [...row.querySelectorAll("button, [role='button']")].filter((button) =>
+          /^\s*เปลี่ยน\s*$/.test((button.innerText || button.textContent || "").trim())
+        );
+        if (changeButtons.length === 1 && /฿\s*[\d,]+|(?:^|\s)B\s+[\d,]+/i.test(rowText) && rowText.length < 1200) break;
+        row = row.parentElement;
+      }
+      if (!row || row === document.body) continue;
+      if (processedRows.has(row)) continue;
+      processedRows.add(row);
+
+      const rowText = (row.innerText || "").replace(/\s+/g, " ").trim();
+      const priceMatch = rowText.match(/฿\s*([\d,]+)|(?:^|\s)B\s+([\d,]+)/i);
+      if (!priceMatch) continue;
+      const price = Number((priceMatch[1] || priceMatch[2]).replace(/,/g, ""));
+      if (!Number.isFinite(price)) continue;
+
+      const quantityMatch = rowText.match(/(?:^|\s)(\d+)\s+(?:฿|B\s*)[\d,]+/i);
+      const product = {
+        title,
+        category: detectSpecDIYCategory(title),
+        price,
+        qty: Math.max(1, Number(quantityMatch?.[1]) || 1)
+      };
+      const key = `${title.toLowerCase()}|${price}`;
+      const existing = rowByTitle.get(key);
+      if (existing) existing.qty += product.qty;
+      else rowByTitle.set(key, product);
+    }
+
+    const parts = [];
+    const standaloneItems = extractStandaloneAccessories();
+    const claimedCategories = new Set();
+    for (const product of rowByTitle.values()) {
+      if (!categoryRank.has(product.category) || claimedCategories.has(product.category)) {
+        standaloneItems.push({ title: product.title, price: product.price, qty: product.qty });
+        continue;
+      }
+      claimedCategories.add(product.category);
+      parts.push(product);
+    }
+    parts.sort((left, right) => categoryRank.get(left.category) - categoryRank.get(right.category));
+
+    const bodyText = document.body?.innerText || "";
+    const totalMatch = bodyText.match(/(?:ยอดสุทธิชำระ|ยอดสุทธิ|ราคารวมสุทธิ|รวมทั้งสิ้น)\s*(?:[:\n\r\t ]*)[฿B]?\s*([\d,]+)/i);
+    const customerData = extractAdmetaCustomerPanelData();
+
+    const saleOrderData = {
+      parts,
+      standaloneItems,
+      totalPrice: totalMatch ? totalMatch[1].replace(/,/g, "") : "",
+      hasCustomerPanel: customerData.hasCustomerPanel,
+      customerName: customerData.customerName,
+      phoneNumber: customerData.phoneNumber,
+      address: customerData.address,
+      postalCode: customerData.postalCode,
+      postalArea: customerData.postalArea,
+      subdistrict: customerData.subdistrict,
+      district: customerData.district,
+      province: customerData.province,
+      deliveryMode: customerData.deliveryMode,
+      shirtSize: customerData.shirtSize,
       note: ""
     };
+    console.info("[iHAVECPU] DIY customer data extracted", {
+      customerName: saleOrderData.customerName,
+      phoneNumber: saleOrderData.phoneNumber,
+      deliveryMode: saleOrderData.deliveryMode,
+      address: saleOrderData.address,
+      postalCode: saleOrderData.postalCode,
+      postalArea: saleOrderData.postalArea,
+      subdistrict: saleOrderData.subdistrict,
+      district: saleOrderData.district,
+      province: saleOrderData.province,
+      shirtSize: saleOrderData.shirtSize
+    });
+    return saleOrderData;
+  }
+
+  function detectSpecDIYCategory(title) {
+    const text = String(title || "").replace(/\s+/g, " ").trim();
+    if (/^(?:CASE\s*FAN|FAN|COOLING\s*SYSTEM|CPU\s*COOLER|COOLER|AIO)\b/i.test(text)) return "Cooling System";
+    if (/^CPU\b/i.test(text)) return "CPU";
+    if (/^MAINBOARD\b/i.test(text)) return "Mainboard";
+    if (/^(?:GRAPHIC\s*CARD|VGA)\b/i.test(text)) return "Graphic card";
+    if (/^(?:MEMORY|RAM)\b/i.test(text)) return "Memory";
+    if (/^(?:STORAGE|SSD|M\.2)\b/i.test(text)) return "Storage";
+    if (/^(?:POWER\s*SUPPLY|PSU)\b/i.test(text)) return "Power Supply";
+    if (/^CASE\b/i.test(text)) return "Case";
+    if (/^MONITOR\b/i.test(text)) return "Monitor";
+    return "Accessory";
   }
 
   function findDIYButton() {
@@ -1911,7 +2328,7 @@
       event.stopPropagation();
 
       const specData = extractSpecBuilderFullData();
-      if (!specData.baseSpecTitle && (!specData.upgradedItems || specData.upgradedItems.length === 0)) {
+      if (!specData.baseSpecTitle) {
         showStatus("ไม่พบข้อมูลสเปกคอมพิวเตอร์ กรุณาเลือกสเปกตั้งต้นก่อน", true);
         return;
       }
@@ -1941,6 +2358,84 @@
     });
 
     diyBtn.insertAdjacentElement("beforebegin", btn);
+  }
+
+  function ensureSpecDIYToSaleOrderButton() {
+    if (!isSpecDIYPage()) {
+      document.getElementById("ihc-diy-spec-to-sale-order-btn")?.remove();
+      return;
+    }
+
+    const branchButton = [...document.querySelectorAll("button")].find((button) =>
+      (button.innerText || button.textContent || "").includes("เช็คสาขาที่มีของครบ")
+    );
+    if (!branchButton?.parentElement) return;
+
+    let button = document.getElementById("ihc-diy-spec-to-sale-order-btn");
+    if (button) {
+      if (button.nextElementSibling !== branchButton) {
+        branchButton.insertAdjacentElement("beforebegin", button);
+      }
+      return;
+    }
+
+    button = document.createElement("button");
+    button.id = "ihc-diy-spec-to-sale-order-btn";
+    button.type = "button";
+    button.textContent = "ลงเครื่องหน้าร้าน";
+    Object.assign(button.style, {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: "6px",
+      height: "36px",
+      padding: "0 14px",
+      marginRight: "8px",
+      border: "0",
+      borderRadius: "9999px",
+      background: "linear-gradient(135deg, #d71920 0%, #b91c1c 100%)",
+      color: "#fff",
+      font: "700 13px Arial,Tahoma,sans-serif",
+      cursor: "pointer",
+      whiteSpace: "nowrap",
+      boxShadow: "0 2px 6px rgba(185, 28, 28, .25)"
+    });
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+
+      const diyData = extractSpecDIYSaleOrderData();
+      if (diyData.parts.length === 0 && diyData.standaloneItems.length === 0) {
+        showStatus("ไม่พบรายการสินค้าในสเป็ค DIY นี้ กรุณาตรวจสอบข้อมูลก่อน", true);
+        return;
+      }
+      if (!diyData.totalPrice) {
+        showStatus("ไม่พบยอดสุทธิชำระจาก AdMeta จึงยังไม่ส่งข้อมูล", true);
+        return;
+      }
+
+      button.disabled = true;
+      const originalLabel = button.textContent;
+      button.textContent = "กำลังส่งข้อมูล...";
+      try {
+        const response = await chrome.runtime.sendMessage({
+          type: "OPEN_SALE_ORDER_WITH_DIY_DATA",
+          data: diyData
+        });
+        if (!response?.ok) {
+          showStatus(response?.error || "ส่งข้อมูล DIY ไปยังหน้าขายหน้าร้านไม่สำเร็จ", true);
+        } else {
+          showStatus("ส่งสเป็ค DIY ไปยังหน้าขายหน้าร้านแล้ว กรุณาตรวจสอบข้อมูลโดยไม่ต้องบันทึก", false);
+        }
+      } catch (error) {
+        showStatus(error.message || "ส่งข้อมูล DIY ไปยังหน้าขายหน้าร้านไม่สำเร็จ", true);
+      } finally {
+        button.disabled = false;
+        button.textContent = originalLabel;
+      }
+    });
+
+    branchButton.insertAdjacentElement("beforebegin", button);
   }
 
   function ensureSpecBuilderToPlatformButton() {
@@ -2044,7 +2539,7 @@
 
       const text = (el.innerText || el.textContent || "").trim().toLowerCase();
       const hasCode = code && text.includes(code);
-      const hasBranchOrPrice = text.includes("นครนายก") || text.includes("สาขา") || text.includes("สต็อก") || /฿\s*[\d,]+/.test(text);
+      const hasBranchOrPrice = text.includes("สาขา") || text.includes("สต็อก") || /฿\s*[\d,]+/.test(text);
 
       return hasCode || hasBranchOrPrice;
     });
@@ -2466,6 +2961,7 @@
   ensurePlatformCalculatorCopyFeatures();
   ensureSpecBuilderToPlatformButton();
   ensureSpecBuilderToSaleOrderButton();
+  ensureSpecDIYToSaleOrderButton();
   const calcResetIntervalId = window.setInterval(() => {
     if (!chrome?.runtime?.id) {
       clearInterval(calcResetIntervalId);
@@ -2475,5 +2971,6 @@
     ensurePlatformCalculatorCopyFeatures();
     ensureSpecBuilderToPlatformButton();
     ensureSpecBuilderToSaleOrderButton();
+    ensureSpecDIYToSaleOrderButton();
   }, 700);
 })();

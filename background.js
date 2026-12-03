@@ -1559,6 +1559,28 @@ async function sendSaleOrderMessage(tabId, message) {
   throw new Error(`หน้าระบบขายหน้าร้านยังไม่พร้อมรับคำสั่ง (${lastError?.message || "หน้าเว็บยังโหลดไม่เสร็จ"})`);
 }
 
+async function reloadSaleOrderTab(tabId) {
+  await chrome.tabs.reload(tabId);
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.status === "complete") return;
+    await delay(500);
+  }
+  throw new Error("รีเฟรชหน้าสร้างคำสั่งขายไม่สำเร็จ กรุณาลองอีกครั้ง");
+}
+
+async function populateSaleOrderAfterRefresh(tabId, message) {
+  await reloadSaleOrderTab(tabId);
+  let result = await sendSaleOrderMessage(tabId, message);
+
+  if (!result?.ok && /รหัสไปรษณีย์/.test(result?.error || "")) {
+    await reloadSaleOrderTab(tabId);
+    result = await sendSaleOrderMessage(tabId, message);
+  }
+
+  return result;
+}
+
 async function openSaleOrderWithSpecData(specData) {
   const saleOrderUrl = "http://203.154.70.194:3000/sale-order/create";
   const allTabs = await chrome.tabs.query({});
@@ -1576,7 +1598,7 @@ async function openSaleOrderWithSpecData(specData) {
     }
   }
 
-  const result = await sendSaleOrderMessage(targetTab.id, {
+  const result = await populateSaleOrderAfterRefresh(targetTab.id, {
     type: "POPULATE_SALE_ORDER_FROM_SPEC",
     data: specData
   });
@@ -1601,7 +1623,7 @@ async function openSaleOrderWithDIYData(diyData) {
     }
   }
 
-  const result = await sendSaleOrderMessage(targetTab.id, {
+  const result = await populateSaleOrderAfterRefresh(targetTab.id, {
     type: "POPULATE_SALE_ORDER_FROM_DIY",
     data: diyData
   });
